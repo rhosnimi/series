@@ -389,7 +389,6 @@
       border-radius: var(--radius);
     }
 
-    /* Modal */
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -484,12 +483,8 @@
       gap: 12px;
       align-items: flex-start;
     }
-    .ep-item.locked {
-      opacity: 0.45;
-    }
-    .ep-item.watched {
-      background: rgba(16, 185, 129, 0.05);
-    }
+    .ep-item.locked { opacity: 0.45; }
+    .ep-item.watched { background: rgba(16, 185, 129, 0.05); }
 
     .ep-check {
       width: 22px;
@@ -509,21 +504,10 @@
       align-items: baseline;
       justify-content: space-between;
     }
-    .ep-title {
-      font-weight: 600;
-      font-size: 0.93rem;
-    }
-    .ep-date {
-      font-size: 0.78rem;
-      color: #a5b4fc;
-    }
-    .ep-summary {
-      font-size: 0.82rem;
-      color: var(--text-muted);
-      margin-top: 4px;
-    }
+    .ep-title { font-weight: 600; font-size: 0.93rem; }
+    .ep-date { font-size: 0.78rem; color: #a5b4fc; }
+    .ep-summary { font-size: 0.82rem; color: var(--text-muted); margin-top: 4px; }
 
-    /* Toast */
     .toast {
       position: fixed;
       bottom: 20px;
@@ -578,8 +562,8 @@
 
     <div class="toolbar">
       <div class="filters">
-        <button class="chip active" data-filter="all">Todas</button>
-        <button class="chip" data-filter="watching">Em andamento</button>
+        <button class="chip active" data-filter="watching">Em andamento</button>
+        <button class="chip" data-filter="all">Todas</button>
         <button class="chip" data-filter="unstarted">Não iniciadas</button>
         <button class="chip" data-filter="completed">Concluídas</button>
       </div>
@@ -613,7 +597,7 @@
 
     let state = {
       shows: [],
-      filter: "all",
+      filter: "watching",
       freeMode: false,
       activeShowId: null,
       translatingShowId: null
@@ -707,22 +691,23 @@
           state.freeMode = !!parsed.freeMode;
           $("freeModeToggle").checked = state.freeMode;
         }
-      } catch (e) {
+      } catch {
         state.shows = [];
       }
     }
 
     function getOrderedEpisodes(show) {
-      return [...show.episodes].sort((a, b) => {
+      return [...(show.episodes || [])].sort((a, b) => {
         if (a.season !== b.season) return a.season - b.season;
         return a.number - b.number;
       });
     }
 
     function getProgress(show) {
-      const total = show.episodes.length;
+      const episodes = show.episodes || [];
+      const total = episodes.length;
       const watchedSet = new Set(show.watchedIds || []);
-      const watched = show.episodes.filter(ep => watchedSet.has(ep.id)).length;
+      const watched = episodes.filter(ep => watchedSet.has(ep.id)).length;
       const percent = total ? Math.round((watched / total) * 100) : 0;
       const ordered = getOrderedEpisodes(show);
       const nextEp = ordered.find(ep => !watchedSet.has(ep.id)) || null;
@@ -764,23 +749,20 @@
         const statusClass = show.status === "Running" ? "status-running" : "";
         const poster = show.image || "";
 
-        let nextHtml = "";
-        if (nextEp) {
-          nextHtml = `
+        const nextHtml = nextEp
+          ? `
             <div class="next-ep-box">
               <div class="next-ep-label">Próximo episódio</div>
               <div class="next-ep-name">T${String(nextEp.season).padStart(2, "0")}E${String(nextEp.number).padStart(2, "0")} · ${nextEp.name}</div>
               <div class="next-ep-date">Exibição: ${formatDateBR(nextEp.airdate)}</div>
             </div>
-          `;
-        } else {
-          nextHtml = `
+          `
+          : `
             <div class="next-ep-box" style="border-color:rgba(16,185,129,0.35);">
               <div class="next-ep-label" style="color:#34d399;">Concluída</div>
               <div class="next-ep-name">Todos os episódios assistidos!</div>
             </div>
           `;
-        }
 
         return `
           <article class="show-card">
@@ -854,7 +836,7 @@
       const show = state.shows.find(s => s.id === showId);
       if (!show) return;
       const set = new Set(show.watchedIds || []);
-      const seasonEps = show.episodes.filter(e => e.season === seasonNumber);
+      const seasonEps = (show.episodes || []).filter(e => e.season === seasonNumber);
       seasonEps.forEach(ep => {
         if (markWatched) set.add(ep.id);
         else set.delete(ep.id);
@@ -909,7 +891,7 @@
         renderShows();
         if (state.activeShowId === showId) renderModalContent(show);
         showToast(`"${show.name}" atualizada!`);
-      } catch (e) {
+      } catch {
         showToast("Erro ao atualizar dados da série.");
       }
     }
@@ -937,13 +919,11 @@
         const ordered = getOrderedEpisodes(show);
         for (let i = 0; i < ordered.length; i++) {
           if (state.activeShowId !== showId) break;
-
           const ep = ordered[i];
           const original = ep.summary;
           if (!original || original === "Sem sinopse disponível.") continue;
 
-          const alreadyCached = !!translationCache[original];
-          if (alreadyCached) {
+          if (translationCache[original]) {
             if (ep.summary !== translationCache[original]) {
               ep.summary = translationCache[original];
               changed = true;
@@ -976,11 +956,6 @@
       }
     }
 
-    async function translateShowModal(showId) {
-      await autoTranslateEpisodes(showId);
-      showToast("Sinopses atualizadas em PT-BR!");
-    }
-
     function openShowModal(showId) {
       const show = state.shows.find(s => s.id === showId);
       if (!show) return;
@@ -991,7 +966,6 @@
       btn.textContent = state.translatingShowId === showId ? "Traduzindo episódios..." : "Traduzir sinopses (PT-BR)";
       renderModalContent(show);
       $("modalBackdrop").classList.add("open");
-
       autoTranslateEpisodes(showId);
     }
 
@@ -1091,7 +1065,7 @@
             </div>
           `;
         }).join("");
-      } catch (e) {
+      } catch {
         $("searchStatus").textContent = "Erro ao conectar com a internet (TVMaze API).";
       }
     }
@@ -1099,14 +1073,14 @@
     async function addShow(showId) {
       if (state.shows.some(s => s.id === showId)) return;
       try {
-        showToast("Carregando episódios e traduzindo sinopse...");
+        showToast("Carregando série...");
         const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
         const data = await res.json();
-        const translatedSummary = await translateToPtBR(stripHtml(data.summary));
+        const rawSummary = stripHtml(data.summary);
         const newShow = {
           id: data.id,
           name: data.name,
-          summary: translatedSummary,
+          summary: translationCache[rawSummary] || rawSummary,
           image: data.image?.medium || data.image?.original || "",
           status: data.status,
           rating: data.rating?.average || null,
@@ -1128,23 +1102,24 @@
         saveState();
         renderShows();
         $("searchResults").innerHTML = "";
-        $("searchStatus").textContent = `"${newShow.name}" adicionada ao seu banco!`;
+        $("searchStatus").textContent = `"${newShow.name}" adicionada!`;
         $("searchInput").value = "";
         showToast(`"${newShow.name}" adicionada!`);
-      } catch (e) {
+      } catch {
         showToast("Erro ao adicionar série.");
       }
     }
 
-    // Event listeners
     $("searchForm").addEventListener("submit", (e) => {
       e.preventDefault();
       const q = $("searchInput").value.trim();
       if (q) searchSeries(q);
     });
 
-    $("translateModalBtn").addEventListener("click", () => {
-      if (state.activeShowId) translateShowModal(state.activeShowId);
+    $("translateModalBtn").addEventListener("click", async () => {
+      if (!state.activeShowId) return;
+      await autoTranslateEpisodes(state.activeShowId);
+      showToast("Sinopses atualizadas em PT-BR!");
     });
 
     $("closeModalBtn").addEventListener("click", closeModal);
@@ -1196,7 +1171,7 @@
             $("freeModeToggle").checked = state.freeMode;
             saveState();
             renderShows();
-            showToast("Backup importado com sucesso!");
+            showToast("Backup importado!");
           } else {
             showToast("Arquivo de backup inválido.");
           }
@@ -1208,7 +1183,6 @@
       e.target.value = "";
     });
 
-    // Init
     loadState();
     renderShows();
   </script>
