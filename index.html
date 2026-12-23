@@ -132,32 +132,37 @@
       gap: 6px;
     }
 
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
     .btn-primary {
       background: var(--accent);
       color: #fff;
     }
-    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 
     .btn-secondary {
       background: #232833;
       color: var(--text);
       border: 1px solid var(--border);
     }
-    .btn-secondary:hover { background: #2d3341; }
+    .btn-secondary:hover:not(:disabled) { background: #2d3341; }
 
     .btn-success {
       background: var(--success-bg);
       color: #34d399;
       border: 1px solid rgba(16, 185, 129, 0.35);
     }
-    .btn-success:hover { background: rgba(16, 185, 129, 0.24); }
+    .btn-success:hover:not(:disabled) { background: rgba(16, 185, 129, 0.24); }
 
     .btn-danger {
       background: rgba(239, 68, 68, 0.12);
       color: #f87171;
       border: 1px solid rgba(239, 68, 68, 0.3);
     }
-    .btn-danger:hover { background: rgba(239, 68, 68, 0.22); }
+    .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.22); }
 
     .btn-sm {
       padding: 7px 11px;
@@ -417,8 +422,15 @@
       justify-content: space-between;
       align-items: center;
       gap: 12px;
+      flex-wrap: wrap;
     }
     .modal-header h2 { font-size: 1.2rem; }
+    .modal-header-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
 
     .modal-body {
       padding: 18px 20px;
@@ -584,7 +596,10 @@
     <div class="modal">
       <div class="modal-header">
         <h2 id="modalTitle">Detalhes da Série</h2>
-        <button class="btn-secondary btn-sm" id="closeModalBtn">Fechar</button>
+        <div class="modal-header-actions">
+          <button class="btn-primary btn-sm" id="translateModalBtn">Traduzir sinopses (PT-BR)</button>
+          <button class="btn-secondary btn-sm" id="closeModalBtn">Fechar</button>
+        </div>
       </div>
       <div class="modal-body" id="modalBody"></div>
     </div>
@@ -594,12 +609,22 @@
 
   <script>
     const STORAGE_KEY = "banco_series_prof_ramez_v1";
+    const TRANSLATION_CACHE_KEY = "banco_series_ramez_ptbr_v1";
+
     let state = {
       shows: [],
       filter: "all",
       freeMode: false,
-      activeShowId: null
+      activeShowId: null,
+      translatingShowId: null
     };
+
+    let translationCache = {};
+    try {
+      translationCache = JSON.parse(localStorage.getItem(TRANSLATION_CACHE_KEY) || "{}");
+    } catch {
+      translationCache = {};
+    }
 
     const $ = (id) => document.getElementById(id);
 
@@ -633,6 +658,44 @@
       } catch (e) {
         console.warn("Não foi possível salvar no localStorage:", e);
       }
+    }
+
+    function saveTranslationCache() {
+      try {
+        localStorage.setItem(TRANSLATION_CACHE_KEY, JSON.stringify(translationCache));
+      } catch {}
+    }
+
+    function sleep(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    async function translateToPtBR(text) {
+      const clean = (text || "").trim();
+      if (!clean || clean === "Sem sinopse disponível.") return clean;
+      if (translationCache[clean]) return translationCache[clean];
+
+      const chunks = clean.match(/.{1,450}(\s|$)/g) || [clean];
+      const translatedChunks = [];
+
+      for (const chunk of chunks) {
+        const part = chunk.trim();
+        if (!part) continue;
+        try {
+          const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(part)}&langpair=en|pt-BR`;
+          const res = await fetch(url);
+          const data = await res.json();
+          const out = data?.responseData?.translatedText;
+          translatedChunks.push(out && !out.includes("MYMEMORY WARNING") ? out : part);
+        } catch {
+          translatedChunks.push(part);
+        }
+      }
+
+      const result = translatedChunks.join(" ").trim() || clean;
+      translationCache[clean] = result;
+      saveTranslationCache();
+      return result;
     }
 
     function loadState() {
@@ -821,20 +884,27 @@
         const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
         if (!res.ok) throw new Error("Falha ao buscar");
         const data = await res.json();
+        const prevMap = new Map((show.episodes || []).map(ep => [ep.id, ep]));
+
         show.name = data.name;
-        show.summary = stripHtml(data.summary);
+        show.summary = await translateToPtBR(stripHtml(data.summary));
         show.image = data.image?.medium || data.image?.original || show.image;
         show.status = data.status;
         show.rating = data.rating?.average || null;
         show.premiered = data.premiered || "";
-        show.episodes = (data._embedded?.episodes || []).map(ep => ({
-          id: ep.id,
-          season: ep.season,
-          number: ep.number,
-          name: ep.name,
-          airdate: ep.airdate,
-          summary: stripHtml(ep.summary)
-        }));
+        show.episodes = (data._embedded?.episodes || []).map(ep => {
+          const prev = prevMap.get(ep.id);
+          const rawSummary = stripHtml(ep.summary);
+          const keepTranslated = prev && translationCache[rawSummary] && prev.summary === translationCache[rawSummary];
+          return {
+            id: ep.id,
+            season: ep.season,
+            number: ep.number,
+            name: ep.name,
+            airdate: ep.airdate,
+            summary: keepTranslated ? prev.summary : (translationCache[rawSummary] || rawSummary)
+          };
+        });
         saveState();
         renderShows();
         if (state.activeShowId === showId) renderModalContent(show);
@@ -844,11 +914,49 @@
       }
     }
 
+    async function translateShowModal(showId) {
+      const show = state.shows.find(s => s.id === showId);
+      if (!show || state.translatingShowId === showId) return;
+
+      state.translatingShowId = showId;
+      const btn = $("translateModalBtn");
+      btn.disabled = true;
+      btn.textContent = "Traduzindo...";
+
+      try {
+        showToast("Traduzindo sinopses para PT-BR...");
+        show.summary = await translateToPtBR(show.summary);
+
+        for (let i = 0; i < show.episodes.length; i++) {
+          const ep = show.episodes[i];
+          const wasCached = !!translationCache[ep.summary];
+          ep.summary = await translateToPtBR(ep.summary);
+          if (!wasCached && i < show.episodes.length - 1) {
+            await sleep(220);
+          }
+        }
+
+        saveState();
+        renderShows();
+        if (state.activeShowId === showId) renderModalContent(show);
+        showToast("Sinopses atualizadas em PT-BR!");
+      } catch {
+        showToast("Tradução concluída com avisos.");
+      } finally {
+        state.translatingShowId = null;
+        btn.disabled = false;
+        btn.textContent = "Traduzir sinopses (PT-BR)";
+      }
+    }
+
     function openShowModal(showId) {
       const show = state.shows.find(s => s.id === showId);
       if (!show) return;
       state.activeShowId = showId;
       $("modalTitle").textContent = show.name;
+      const btn = $("translateModalBtn");
+      btn.disabled = state.translatingShowId === showId;
+      btn.textContent = state.translatingShowId === showId ? "Traduzindo..." : "Traduzir sinopses (PT-BR)";
       renderModalContent(show);
       $("modalBackdrop").classList.add("open");
     }
@@ -933,13 +1041,15 @@
         $("searchResults").innerHTML = data.slice(0, 6).map(item => {
           const s = item.show;
           const exists = state.shows.some(x => x.id === s.id);
+          const rawSummary = stripHtml(s.summary);
+          const displaySummary = translationCache[rawSummary] || rawSummary;
           return `
             <div class="result-card">
               <img src="${s.image?.medium || ""}" alt="${s.name}" onerror="this.style.visibility='hidden'" />
               <div class="result-info">
                 <h3>${s.name}</h3>
                 <div class="result-meta">${s.premiered ? s.premiered.slice(0, 4) : "Ano N/D"} · ${s.status || "N/D"}</div>
-                <div class="result-summary">${stripHtml(s.summary)}</div>
+                <div class="result-summary">${displaySummary}</div>
                 <button class="btn-sm ${exists ? "btn-secondary" : "btn-primary"}" ${exists ? "disabled" : ""} onclick="addShow(${s.id})">
                   ${exists ? "Já adicionada" : "Adicionar"}
                 </button>
@@ -955,26 +1065,30 @@
     async function addShow(showId) {
       if (state.shows.some(s => s.id === showId)) return;
       try {
-        showToast("Carregando episódios...");
+        showToast("Carregando episódios e traduzindo sinopse...");
         const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
         const data = await res.json();
+        const translatedSummary = await translateToPtBR(stripHtml(data.summary));
         const newShow = {
           id: data.id,
           name: data.name,
-          summary: stripHtml(data.summary),
+          summary: translatedSummary,
           image: data.image?.medium || data.image?.original || "",
           status: data.status,
           rating: data.rating?.average || null,
           premiered: data.premiered || "",
           watchedIds: [],
-          episodes: (data._embedded?.episodes || []).map(ep => ({
-            id: ep.id,
-            season: ep.season,
-            number: ep.number,
-            name: ep.name,
-            airdate: ep.airdate,
-            summary: stripHtml(ep.summary)
-          }))
+          episodes: (data._embedded?.episodes || []).map(ep => {
+            const rawEpSummary = stripHtml(ep.summary);
+            return {
+              id: ep.id,
+              season: ep.season,
+              number: ep.number,
+              name: ep.name,
+              airdate: ep.airdate,
+              summary: translationCache[rawEpSummary] || rawEpSummary
+            };
+          })
         };
         state.shows.unshift(newShow);
         saveState();
@@ -993,6 +1107,10 @@
       e.preventDefault();
       const q = $("searchInput").value.trim();
       if (q) searchSeries(q);
+    });
+
+    $("translateModalBtn").addEventListener("click", () => {
+      if (state.activeShowId) translateShowModal(state.activeShowId);
     });
 
     $("closeModalBtn").addEventListener("click", closeModal);
