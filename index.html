@@ -319,7 +319,6 @@
     }
     .badge.rating { color: #fbbf24; }
     .badge.status-running { color: #34d399; background: rgba(16, 185, 129, 0.12); }
-    .badge.translating { color: #93c5fd; background: rgba(59, 130, 246, 0.16); }
 
     .next-ep-box {
       background: var(--bg-input);
@@ -426,9 +425,11 @@
       flex-wrap: wrap;
     }
     .modal-header h2 { font-size: 1.2rem; }
-    .modal-status {
-      font-size: 0.78rem;
-      color: #93c5fd;
+    .modal-header-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
     }
 
     .modal-body {
@@ -594,11 +595,11 @@
   <div class="modal-backdrop" id="modalBackdrop">
     <div class="modal">
       <div class="modal-header">
-        <div>
-          <h2 id="modalTitle">Detalhes da Série</h2>
-          <div class="modal-status" id="modalTranslateStatus"></div>
+        <h2 id="modalTitle">Detalhes da Série</h2>
+        <div class="modal-header-actions">
+          <button class="btn-primary btn-sm" id="translateModalBtn">Traduzir sinopses (PT-BR)</button>
+          <button class="btn-secondary btn-sm" id="closeModalBtn">Fechar</button>
         </div>
-        <button class="btn-secondary btn-sm" id="closeModalBtn">Fechar</button>
       </div>
       <div class="modal-body" id="modalBody"></div>
     </div>
@@ -615,11 +616,9 @@
       filter: "all",
       freeMode: false,
       activeShowId: null,
-      translatingIds: new Set(),
-      backgroundQueue: []
+      translatingShowId: null
     };
 
-    let isProcessingQueue = false;
     let translationCache = {};
     try {
       translationCache = JSON.parse(localStorage.getItem(TRANSLATION_CACHE_KEY) || "{}");
@@ -671,44 +670,10 @@
       return new Promise(resolve => setTimeout(resolve, ms));
     }
 
-    function looksLikePortuguese(text) {
-      const s = (text || "").toLowerCase();
-      if (!s || s === "sem sinopse disponível.") return true;
-      const ptSignals = /\b(não|ção|ções|episódio|temporada|após|quando|onde|família|cidade|história|vida|descobre|precisa|através|eles|elas|uma|para|com|por|mais|será)\b/i;
-      const enSignals = /\b(the|and|with|from|after|when|into|his|her|they|their|episode|season|town|family| discovers|must)\b/i;
-      return ptSignals.test(s) && !enSignals.test(s);
-    }
-
-    async function fetchMyMemory(part) {
-      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(part)}&langpair=en|pt-BR`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error("MyMemory HTTP");
-      const data = await res.json();
-      const out = data?.responseData?.translatedText;
-      if (!out || /MYMEMORY WARNING|INVALID LANGUAGE PAIR|QUERY LENGTH LIMIT/i.test(out)) {
-        throw new Error("MyMemory limit");
-      }
-      return out;
-    }
-
-    async function fetchLingva(part) {
-      const url = `https://lingva.ml/api/v1/en/pt/${encodeURIComponent(part)}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error("Lingva HTTP");
-      const data = await res.json();
-      if (!data?.translation) throw new Error("Lingva empty");
-      return data.translation;
-    }
-
     async function translateToPtBR(text) {
       const clean = (text || "").trim();
       if (!clean || clean === "Sem sinopse disponível.") return clean;
       if (translationCache[clean]) return translationCache[clean];
-      if (looksLikePortuguese(clean)) {
-        translationCache[clean] = clean;
-        saveTranslationCache();
-        return clean;
-      }
 
       const chunks = clean.match(/.{1,450}(\s|$)/g) || [clean];
       const translatedChunks = [];
@@ -717,112 +682,20 @@
         const part = chunk.trim();
         if (!part) continue;
         try {
-          const out = await fetchMyMemory(part);
-          translatedChunks.push(out);
+          const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(part)}&langpair=en|pt-BR`;
+          const res = await fetch(url);
+          const data = await res.json();
+          const out = data?.responseData?.translatedText;
+          translatedChunks.push(out && !out.includes("MYMEMORY WARNING") ? out : part);
         } catch {
-          try {
-            const out = await fetchLingva(part);
-            translatedChunks.push(out);
-          } catch {
-            translatedChunks.push(part);
-          }
+          translatedChunks.push(part);
         }
       }
 
       const result = translatedChunks.join(" ").trim() || clean;
-      if (result !== clean) {
-        translationCache[clean] = result;
-        saveTranslationCache();
-      }
+      translationCache[clean] = result;
+      saveTranslationCache();
       return result;
-    }
-
-    function enqueueShowTranslation(showId, highPriority = false) {
-      if (highPriority) {
-        state.backgroundQueue = state.backgroundQueue.filter(id => id !== showId);
-        state.backgroundQueue.unshift(showId);
-      } else if (!state.backgroundQueue.includes(showId)) {
-        state.backgroundQueue.push(showId);
-      }
-      processTranslationQueue();
-    }
-
-    async function processTranslationQueue() {
-      if (isProcessingQueue) return;
-      isProcessingQueue = true;
-
-      try {
-        while (state.backgroundQueue.length > 0) {
-          const showId = state.backgroundQueue.shift();
-          await translateShowAutomatically(showId);
-          await sleep(250);
-        }
-      } finally {
-        isProcessingQueue = false;
-      }
-    }
-
-    async function translateShowAutomatically(showId) {
-      const show = state.shows.find(s => s.id === showId);
-      if (!show) return;
-
-      state.translatingIds.add(showId);
-      renderShows();
-      updateModalStatus(showId, "Traduzindo sinopses automaticamente para PT-BR...");
-
-      let changed = false;
-
-      try {
-        const newSummary = await translateToPtBR(show.summary);
-        if (newSummary !== show.summary) {
-          show.summary = newSummary;
-          changed = true;
-        }
-
-        const ordered = getOrderedEpisodes(show);
-        const pending = ordered.filter(ep => !looksLikePortuguese(ep.summary));
-
-        for (let i = 0; i < pending.length; i++) {
-          const currentShow = state.shows.find(s => s.id === showId);
-          if (!currentShow) break;
-
-          const ep = pending[i];
-          const wasCached = !!translationCache[ep.summary];
-          const translated = await translateToPtBR(ep.summary);
-
-          if (translated !== ep.summary) {
-            ep.summary = translated;
-            changed = true;
-            saveState();
-            if (state.activeShowId === showId) renderModalContent(currentShow);
-          }
-
-          updateModalStatus(
-            showId,
-            `Traduzindo episódios: ${i + 1}/${pending.length}`
-          );
-
-          if (!wasCached && i < pending.length - 1) {
-            await sleep(180);
-          }
-        }
-
-        if (changed) {
-          saveState();
-          renderShows();
-          if (state.activeShowId === showId) renderModalContent(show);
-        }
-      } finally {
-        state.translatingIds.delete(showId);
-        renderShows();
-        updateModalStatus(showId, "");
-      }
-    }
-
-    function updateModalStatus(showId, text) {
-      if (state.activeShowId === showId) {
-        $("modalTranslateStatus").textContent = text;
-      }
     }
 
     function loadState() {
@@ -889,7 +762,6 @@
         const { total, watched, percent, nextEp } = getProgress(show);
         const statusLabel = show.status === "Running" ? "Em exibição" : (show.status === "Ended" ? "Finalizada" : (show.status || "Status N/D"));
         const statusClass = show.status === "Running" ? "status-running" : "";
-        const isTranslating = state.translatingIds.has(show.id);
         const poster = show.image || "";
 
         let nextHtml = "";
@@ -920,7 +792,6 @@
                   <span class="badge ${statusClass}">${statusLabel}</span>
                   ${show.rating ? `<span class="badge rating">★ ${show.rating}</span>` : ""}
                   ${show.premiered ? `<span class="badge">${show.premiered.slice(0, 4)}</span>` : ""}
-                  ${isTranslating ? `<span class="badge translating">Traduzindo PT-BR...</span>` : ""}
                 </div>
                 ${nextHtml}
               </div>
@@ -1000,7 +871,6 @@
       if (!show) return;
       if (!confirm(`Remover "${show.name}" do seu banco?`)) return;
       state.shows = state.shows.filter(s => s.id !== showId);
-      state.backgroundQueue = state.backgroundQueue.filter(id => id !== showId);
       saveState();
       renderShows();
       showToast("Série removida.");
@@ -1017,6 +887,7 @@
         const prevMap = new Map((show.episodes || []).map(ep => [ep.id, ep]));
 
         show.name = data.name;
+        show.summary = await translateToPtBR(stripHtml(data.summary));
         show.image = data.image?.medium || data.image?.original || show.image;
         show.status = data.status;
         show.rating = data.rating?.average || null;
@@ -1024,7 +895,7 @@
         show.episodes = (data._embedded?.episodes || []).map(ep => {
           const prev = prevMap.get(ep.id);
           const rawSummary = stripHtml(ep.summary);
-          const keepTranslated = prev && looksLikePortuguese(prev.summary);
+          const keepTranslated = prev && translationCache[rawSummary] && prev.summary === translationCache[rawSummary];
           return {
             id: ep.id,
             season: ep.season,
@@ -1037,11 +908,77 @@
         saveState();
         renderShows();
         if (state.activeShowId === showId) renderModalContent(show);
-        enqueueShowTranslation(showId, true);
         showToast(`"${show.name}" atualizada!`);
       } catch (e) {
         showToast("Erro ao atualizar dados da série.");
       }
+    }
+
+    async function autoTranslateEpisodes(showId) {
+      const show = state.shows.find(s => s.id === showId);
+      if (!show || state.translatingShowId === showId) return;
+
+      state.translatingShowId = showId;
+      const btn = $("translateModalBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Traduzindo episódios...";
+      }
+
+      let changed = false;
+
+      try {
+        const newShowSummary = await translateToPtBR(show.summary);
+        if (newShowSummary !== show.summary) {
+          show.summary = newShowSummary;
+          changed = true;
+        }
+
+        const ordered = getOrderedEpisodes(show);
+        for (let i = 0; i < ordered.length; i++) {
+          if (state.activeShowId !== showId) break;
+
+          const ep = ordered[i];
+          const original = ep.summary;
+          if (!original || original === "Sem sinopse disponível.") continue;
+
+          const alreadyCached = !!translationCache[original];
+          if (alreadyCached) {
+            if (ep.summary !== translationCache[original]) {
+              ep.summary = translationCache[original];
+              changed = true;
+            }
+            continue;
+          }
+
+          const translated = await translateToPtBR(original);
+          if (translated !== original) {
+            ep.summary = translated;
+            changed = true;
+            saveState();
+            if (state.activeShowId === showId) renderModalContent(show);
+          }
+
+          await sleep(180);
+        }
+
+        if (changed) {
+          saveState();
+          renderShows();
+          if (state.activeShowId === showId) renderModalContent(show);
+        }
+      } finally {
+        state.translatingShowId = null;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Traduzir sinopses (PT-BR)";
+        }
+      }
+    }
+
+    async function translateShowModal(showId) {
+      await autoTranslateEpisodes(showId);
+      showToast("Sinopses atualizadas em PT-BR!");
     }
 
     function openShowModal(showId) {
@@ -1049,13 +986,13 @@
       if (!show) return;
       state.activeShowId = showId;
       $("modalTitle").textContent = show.name;
-      $("modalTranslateStatus").textContent = state.translatingIds.has(showId)
-        ? "Traduzindo sinopses automaticamente para PT-BR..."
-        : "";
+      const btn = $("translateModalBtn");
+      btn.disabled = state.translatingShowId === showId;
+      btn.textContent = state.translatingShowId === showId ? "Traduzindo episódios..." : "Traduzir sinopses (PT-BR)";
       renderModalContent(show);
       $("modalBackdrop").classList.add("open");
 
-      enqueueShowTranslation(showId, true);
+      autoTranslateEpisodes(showId);
     }
 
     function renderModalContent(show) {
@@ -1162,14 +1099,14 @@
     async function addShow(showId) {
       if (state.shows.some(s => s.id === showId)) return;
       try {
-        showToast("Carregando série e iniciando tradução automática...");
+        showToast("Carregando episódios e traduzindo sinopse...");
         const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
         const data = await res.json();
-        const rawSummary = stripHtml(data.summary);
+        const translatedSummary = await translateToPtBR(stripHtml(data.summary));
         const newShow = {
           id: data.id,
           name: data.name,
-          summary: translationCache[rawSummary] || rawSummary,
+          summary: translatedSummary,
           image: data.image?.medium || data.image?.original || "",
           status: data.status,
           rating: data.rating?.average || null,
@@ -1191,9 +1128,9 @@
         saveState();
         renderShows();
         $("searchResults").innerHTML = "";
-        $("searchStatus").textContent = `"${newShow.name}" adicionada! Tradução em andamento...`;
+        $("searchStatus").textContent = `"${newShow.name}" adicionada ao seu banco!`;
         $("searchInput").value = "";
-        enqueueShowTranslation(newShow.id, true);
+        showToast(`"${newShow.name}" adicionada!`);
       } catch (e) {
         showToast("Erro ao adicionar série.");
       }
@@ -1204,6 +1141,10 @@
       e.preventDefault();
       const q = $("searchInput").value.trim();
       if (q) searchSeries(q);
+    });
+
+    $("translateModalBtn").addEventListener("click", () => {
+      if (state.activeShowId) translateShowModal(state.activeShowId);
     });
 
     $("closeModalBtn").addEventListener("click", closeModal);
@@ -1255,8 +1196,7 @@
             $("freeModeToggle").checked = state.freeMode;
             saveState();
             renderShows();
-            state.shows.forEach(s => enqueueShowTranslation(s.id, false));
-            showToast("Backup importado! Traduzindo pendentes...");
+            showToast("Backup importado com sucesso!");
           } else {
             showToast("Arquivo de backup inválido.");
           }
@@ -1271,7 +1211,6 @@
     // Init
     loadState();
     renderShows();
-    state.shows.forEach(s => enqueueShowTranslation(s.id, false));
   </script>
 </body>
 </html>
