@@ -914,39 +914,71 @@
       }
     }
 
-    async function translateShowModal(showId) {
+    async function autoTranslateEpisodes(showId) {
       const show = state.shows.find(s => s.id === showId);
       if (!show || state.translatingShowId === showId) return;
 
       state.translatingShowId = showId;
       const btn = $("translateModalBtn");
-      btn.disabled = true;
-      btn.textContent = "Traduzindo...";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Traduzindo episódios...";
+      }
+
+      let changed = false;
 
       try {
-        showToast("Traduzindo sinopses para PT-BR...");
-        show.summary = await translateToPtBR(show.summary);
-
-        for (let i = 0; i < show.episodes.length; i++) {
-          const ep = show.episodes[i];
-          const wasCached = !!translationCache[ep.summary];
-          ep.summary = await translateToPtBR(ep.summary);
-          if (!wasCached && i < show.episodes.length - 1) {
-            await sleep(220);
-          }
+        const newShowSummary = await translateToPtBR(show.summary);
+        if (newShowSummary !== show.summary) {
+          show.summary = newShowSummary;
+          changed = true;
         }
 
-        saveState();
-        renderShows();
-        if (state.activeShowId === showId) renderModalContent(show);
-        showToast("Sinopses atualizadas em PT-BR!");
-      } catch {
-        showToast("Tradução concluída com avisos.");
+        const ordered = getOrderedEpisodes(show);
+        for (let i = 0; i < ordered.length; i++) {
+          if (state.activeShowId !== showId) break;
+
+          const ep = ordered[i];
+          const original = ep.summary;
+          if (!original || original === "Sem sinopse disponível.") continue;
+
+          const alreadyCached = !!translationCache[original];
+          if (alreadyCached) {
+            if (ep.summary !== translationCache[original]) {
+              ep.summary = translationCache[original];
+              changed = true;
+            }
+            continue;
+          }
+
+          const translated = await translateToPtBR(original);
+          if (translated !== original) {
+            ep.summary = translated;
+            changed = true;
+            saveState();
+            if (state.activeShowId === showId) renderModalContent(show);
+          }
+
+          await sleep(180);
+        }
+
+        if (changed) {
+          saveState();
+          renderShows();
+          if (state.activeShowId === showId) renderModalContent(show);
+        }
       } finally {
         state.translatingShowId = null;
-        btn.disabled = false;
-        btn.textContent = "Traduzir sinopses (PT-BR)";
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Traduzir sinopses (PT-BR)";
+        }
       }
+    }
+
+    async function translateShowModal(showId) {
+      await autoTranslateEpisodes(showId);
+      showToast("Sinopses atualizadas em PT-BR!");
     }
 
     function openShowModal(showId) {
@@ -956,9 +988,11 @@
       $("modalTitle").textContent = show.name;
       const btn = $("translateModalBtn");
       btn.disabled = state.translatingShowId === showId;
-      btn.textContent = state.translatingShowId === showId ? "Traduzindo..." : "Traduzir sinopses (PT-BR)";
+      btn.textContent = state.translatingShowId === showId ? "Traduzindo episódios..." : "Traduzir sinopses (PT-BR)";
       renderModalContent(show);
       $("modalBackdrop").classList.add("open");
+
+      autoTranslateEpisodes(showId);
     }
 
     function renderModalContent(show) {
