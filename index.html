@@ -573,7 +573,7 @@
           placeholder="Buscar série na internet (ex: Breaking Bad, Severance, The Last of Us)..."
           required
         />
-        <button type="submit" class="btn-primary" id="searchSubmitBtn">Buscar série</button>
+        <button type="submit" class="btn-primary">Buscar série</button>
       </form>
       <div id="searchStatus" style="font-size:0.84rem;color:var(--text-muted);margin-top:8px;"></div>
       <div id="searchResults" class="search-results"></div>
@@ -581,8 +581,8 @@
 
     <div class="toolbar">
       <div class="filters">
-        <button class="chip active" data-filter="watching">Em andamento</button>
-        <button class="chip" data-filter="all">Todas</button>
+        <button class="chip active" data-filter="all">Todas</button>
+        <button class="chip" data-filter="watching">Em andamento</button>
         <button class="chip" data-filter="unstarted">Não iniciadas</button>
         <button class="chip" data-filter="completed">Concluídas</button>
       </div>
@@ -616,7 +616,7 @@
 
     let state = {
       shows: [],
-      filter: "watching",
+      filter: "all",
       freeMode: false,
       activeShowId: null,
       translatingIds: new Set(),
@@ -632,15 +632,6 @@
     }
 
     const $ = (id) => document.getElementById(id);
-
-    function escapeHtml(value) {
-      return String(value ?? "")
-        .replace(/&/g, "&")
-        .replace(/</g, "<")
-        .replace(/>/g, ">")
-        .replace(/"/g, """)
-        .replace(/'/g, "'");
-    }
 
     function stripHtml(html) {
       if (!html) return "Sem sinopse disponível.";
@@ -868,11 +859,6 @@
     }
 
     function clearTranslationCacheAndRetranslate() {
-      const ok = confirm(
-        "Limpar apenas o cache de traduções PT-BR e retraduzir as sinopses? Suas séries e episódios marcados serão mantidos."
-      );
-      if (!ok) return;
-
       translationCache = {};
       localStorage.removeItem(TRANSLATION_CACHE_KEY);
       state.shows.forEach(s => enqueueShowTranslation(s.id, true));
@@ -951,7 +937,7 @@
           nextHtml = `
             <div class="next-ep-box">
               <div class="next-ep-label">Próximo episódio</div>
-              <div class="next-ep-name">T${String(nextEp.season).padStart(2, "0")}E${String(nextEp.number).padStart(2, "0")} · ${escapeHtml(nextEp.name)}</div>
+              <div class="next-ep-name">T${String(nextEp.season).padStart(2, "0")}E${String(nextEp.number).padStart(2, "0")} · ${nextEp.name}</div>
               <div class="next-ep-date">Exibição: ${formatDateBR(nextEp.airdate)}</div>
             </div>
           `;
@@ -967,13 +953,13 @@
         return `
           <article class="show-card">
             <div class="show-top">
-              <img class="show-poster" src="${escapeHtml(poster)}" alt="${escapeHtml(show.name)}" onerror="this.style.visibility='hidden'" />
+              <img class="show-poster" src="${poster}" alt="${show.name}" onerror="this.style.visibility='hidden'" />
               <div class="show-details">
-                <div class="show-title">${escapeHtml(show.name)}</div>
+                <div class="show-title">${show.name}</div>
                 <div class="badges">
-                  <span class="badge ${statusClass}">${escapeHtml(statusLabel)}</span>
-                  ${show.rating ? `<span class="badge rating">★ ${escapeHtml(show.rating)}</span>` : ""}
-                  ${show.premiered ? `<span class="badge">${escapeHtml(show.premiered.slice(0, 4))}</span>` : ""}
+                  <span class="badge ${statusClass}">${statusLabel}</span>
+                  ${show.rating ? `<span class="badge rating">★ ${show.rating}</span>` : ""}
+                  ${show.premiered ? `<span class="badge">${show.premiered.slice(0, 4)}</span>` : ""}
                   ${isTranslating ? `<span class="badge translating">Traduzindo PT-BR...</span>` : ""}
                 </div>
                 ${nextHtml}
@@ -1066,7 +1052,7 @@
       try {
         showToast(`Atualizando "${show.name}"...`);
         const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) throw new Error("Falha ao buscar");
         const data = await res.json();
         const prevMap = new Map((show.episodes || []).map(ep => [ep.id, ep]));
 
@@ -1094,7 +1080,6 @@
         enqueueShowTranslation(showId, true);
         showToast(`"${show.name}" atualizada!`);
       } catch (e) {
-        console.error("Erro ao atualizar série:", e);
         showToast("Erro ao atualizar dados da série.");
       }
     }
@@ -1143,10 +1128,10 @@
               />
               <div class="ep-content">
                 <div class="ep-title-row">
-                  <span class="ep-title">E${String(ep.number).padStart(2, "0")} · ${escapeHtml(ep.name)}</span>
+                  <span class="ep-title">E${String(ep.number).padStart(2, "0")} · ${ep.name}</span>
                   <span class="ep-date">${formatDateBR(ep.airdate)}</span>
                 </div>
-                <div class="ep-summary">${escapeHtml(ep.summary)}</div>
+                <div class="ep-summary">${ep.summary}</div>
               </div>
             </div>
           `;
@@ -1169,8 +1154,8 @@
 
       $("modalBody").innerHTML = `
         <div class="modal-show-hero">
-          <img src="${escapeHtml(show.image || "")}" alt="${escapeHtml(show.name)}" onerror="this.style.visibility='hidden'" />
-          <div class="modal-show-summary">${escapeHtml(show.summary || "Sem sinopse disponível.")}</div>
+          <img src="${show.image || ""}" alt="${show.name}" onerror="this.style.visibility='hidden'" />
+          <div class="modal-show-summary">${show.summary || "Sem sinopse disponível."}</div>
         </div>
         ${seasonsHtml || "<p style='color:var(--text-muted);'>Nenhum episódio cadastrado.</p>"}
       `;
@@ -1182,32 +1167,28 @@
     }
 
     async function searchSeries(query) {
-      const btn = $("searchSubmitBtn");
-      btn.disabled = true;
       $("searchStatus").textContent = "Buscando na API do TVMaze...";
       $("searchResults").innerHTML = "";
       try {
         const res = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        if (!Array.isArray(data) || !data.length) {
+        if (!data.length) {
           $("searchStatus").textContent = "Nenhuma série encontrada para essa busca.";
           return;
         }
         $("searchStatus").textContent = `Encontramos ${data.length} resultado(s):`;
         $("searchResults").innerHTML = data.slice(0, 6).map(item => {
-          const s = item.show || {};
-          if (!s.id) return "";
+          const s = item.show;
           const exists = state.shows.some(x => x.id === s.id);
           const rawSummary = stripHtml(s.summary);
           const displaySummary = translationCache[rawSummary] || rawSummary;
           return `
             <div class="result-card">
-              <img src="${escapeHtml(s.image?.medium || "")}" alt="${escapeHtml(s.name)}" onerror="this.style.visibility='hidden'" />
+              <img src="${s.image?.medium || ""}" alt="${s.name}" onerror="this.style.visibility='hidden'" />
               <div class="result-info">
-                <h3>${escapeHtml(s.name)}</h3>
-                <div class="result-meta">${escapeHtml(s.premiered ? s.premiered.slice(0, 4) : "Ano N/D")} · ${escapeHtml(s.status || "N/D")}</div>
-                <div class="result-summary">${escapeHtml(displaySummary)}</div>
+                <h3>${s.name}</h3>
+                <div class="result-meta">${s.premiered ? s.premiered.slice(0, 4) : "Ano N/D"} · ${s.status || "N/D"}</div>
+                <div class="result-summary">${displaySummary}</div>
                 <button class="btn-sm ${exists ? "btn-secondary" : "btn-primary"}" ${exists ? "disabled" : ""} onclick="addShow(${s.id})">
                   ${exists ? "Já adicionada" : "Adicionar"}
                 </button>
@@ -1216,10 +1197,7 @@
           `;
         }).join("");
       } catch (e) {
-        console.error("Erro na busca TVMaze:", e);
-        $("searchStatus").textContent = `Erro ao buscar na API do TVMaze (${e.message || "rede/bloqueio"}). Tente novamente.`;
-      } finally {
-        btn.disabled = false;
+        $("searchStatus").textContent = "Erro ao conectar com a internet (TVMaze API).";
       }
     }
 
@@ -1228,7 +1206,6 @@
       try {
         showToast("Carregando série e iniciando tradução automática...");
         const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const rawSummary = stripHtml(data.summary);
         const newShow = {
@@ -1260,7 +1237,6 @@
         $("searchInput").value = "";
         enqueueShowTranslation(newShow.id, true);
       } catch (e) {
-        console.error("Erro ao adicionar série:", e);
         showToast("Erro ao adicionar série.");
       }
     }
