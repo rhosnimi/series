@@ -859,6 +859,11 @@
     }
 
     function clearTranslationCacheAndRetranslate() {
+      const ok = confirm(
+        "Limpar apenas o cache de traduções PT-BR e retraduzir as sinopses? Suas séries e episódios marcados serão mantidos."
+      );
+      if (!ok) return;
+
       translationCache = {};
       localStorage.removeItem(TRANSLATION_CACHE_KEY);
       state.shows.forEach(s => enqueueShowTranslation(s.id, true));
@@ -1023,4 +1028,201 @@
       const show = state.shows.find(s => s.id === showId);
       if (!show) return;
       const set = new Set(show.watchedIds || []);
-      const seasonEps = show.episodes.filter(e
+      const seasonEps = show.episodes.filter(e => e.season === seasonNumber);
+      seasonEps.forEach(ep => {
+        if (markWatched) set.add(ep.id);
+        else set.delete(ep.id);
+      });
+      show.watchedIds = Array.from(set);
+      saveState();
+      renderShows();
+      renderModalContent(show);
+      showToast(markWatched ? `Temporada ${seasonNumber} marcada como assistida.` : `Temporada ${seasonNumber} desmarcada.`);
+    }
+
+    function removeShow(showId) {
+      const show = state.shows.find(s => s.id === showId);
+      if (!show) return;
+      if (!confirm(`Remover "${show.name}" do seu banco?`)) return;
+      state.shows = state.shows.filter(s => s.id !== showId);
+      state.backgroundQueue = state.backgroundQueue.filter(id => id !== showId);
+      saveState();
+      renderShows();
+      showToast("Série removida.");
+    }
+
+    async function refreshShow(showId) {
+      const show = state.shows.find(s => s.id === showId);
+      if (!show) return;
+      try {
+        showToast(`Atualizando "${show.name}"...`);
+        const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
+        if (!res.ok) throw new Error("Falha ao buscar");
+        const data = await res.json();
+        const prevMap = new Map((show.episodes || []).map(ep => [ep.id, ep]));
+
+        show.name = data.name;
+        show.image = data.image?.medium || data.image?.original || show.image;
+        show.status = data.status;
+        show.rating = data.rating?.average || null;
+        show.premiered = data.premiered || "";
+        show.episodes = (data._embedded?.episodes || []).map(ep => {
+          const prev = prevMap.get(ep.id);
+          const rawSummary = stripHtml(ep.summary);
+          const keepTranslated = prev && looksLikePortuguese(prev.summary);
+          return {
+            id: ep.id,
+            season: ep.season,
+            number: ep.number,
+            name: ep.name,
+            airdate: ep.airdate,
+            summary: keepTranslated ? prev.summary : (translationCache[rawSummary] || rawSummary)
+          };
+        });
+        saveState();
+        renderShows();
+        if (state.activeShowId === showId) renderModalContent(show);
+        enqueueShowTranslation(showId, true);
+        showToast(`"${show.name}" atualizada!`);
+      } catch (e) {
+        showToast("Erro ao atualizar dados da série.");
+      }
+    }
+
+    function openShowModal(showId) {
+      const show = state.shows.find(s => s.id === showId);
+      if (!show) return;
+      state.activeShowId = showId;
+      $("modalTitle").textContent = show.name;
+      updateModalStatus(
+        showId,
+        state.translatingIds.has(showId) ? "Traduzindo sinopses para PT-BR..." : "",
+        false
+      );
+      renderModalContent(show);
+      $("modalBackdrop").classList.add("open");
+
+      enqueueShowTranslation(showId, true);
+    }
+
+    function renderModalContent(show) {
+      const ordered = getOrderedEpisodes(show);
+      const watchedSet = new Set(show.watchedIds || []);
+      const seasonsMap = new Map();
+
+      ordered.forEach(ep => {
+        if (!seasonsMap.has(ep.season)) seasonsMap.set(ep.season, []);
+        seasonsMap.get(ep.season).push(ep);
+      });
+
+      const seasonsHtml = Array.from(seasonsMap.entries()).map(([seasonNum, eps]) => {
+        const watchedCount = eps.filter(e => watchedSet.has(e.id)).length;
+        const allWatched = watchedCount === eps.length;
+
+        const epsHtml = eps.map(ep => {
+          const isWatched = watchedSet.has(ep.id);
+          const unlocked = isEpisodeUnlocked(show, ep, ordered, watchedSet);
+          return `
+            <div class="ep-item ${isWatched ? "watched" : ""} ${!unlocked ? "locked" : ""}">
+              <input
+                type="checkbox"
+                class="ep-check"
+                ${isWatched ? "checked" : ""}
+                ${!unlocked ? "disabled" : ""}
+                onchange="toggleEpisode(${show.id}, ${ep.id})"
+              />
+              <div class="ep-content">
+                <div class="ep-title-row">
+                  <span class="ep-title">E${String(ep.number).padStart(2, "0")} · ${ep.name}</span>
+                  <span class="ep-date">${formatDateBR(ep.airdate)}</span>
+                </div>
+                <div class="ep-summary">${ep.summary}</div>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        return `
+          <div class="season-block">
+            <div class="season-header">
+              <strong>Temporada ${seasonNum} <span style="color:var(--text-muted);font-weight:400;">(${watchedCount}/${eps.length})</span></strong>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                ${!allWatched
+                  ? `<button class="btn-success btn-sm" onclick="toggleSeason(${show.id}, ${seasonNum}, true)">Marcar temporada inteira</button>`
+                  : `<button class="btn-secondary btn-sm" onclick="toggleSeason(${show.id}, ${seasonNum}, false)">Desmarcar temporada</button>`}
+              </div>
+            </div>
+            <div class="ep-list">${epsHtml}</div>
+          </div>
+        `;
+      }).join("");
+
+      $("modalBody").innerHTML = `
+        <div class="modal-show-hero">
+          <img src="${show.image || ""}" alt="${show.name}" onerror="this.style.visibility='hidden'" />
+          <div class="modal-show-summary">${show.summary || "Sem sinopse disponível."}</div>
+        </div>
+        ${seasonsHtml || "<p style='color:var(--text-muted);'>Nenhum episódio cadastrado.</p>"}
+      `;
+    }
+
+    function closeModal() {
+      $("modalBackdrop").classList.remove("open");
+      state.activeShowId = null;
+    }
+
+    async function searchSeries(query) {
+      $("searchStatus").textContent = "Buscando na API do TVMaze...";
+      $("searchResults").innerHTML = "";
+      try {
+        const res = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`);
+        const data = await res.json();
+        if (!data.length) {
+          $("searchStatus").textContent = "Nenhuma série encontrada para essa busca.";
+          return;
+        }
+        $("searchStatus").textContent = `Encontramos ${data.length} resultado(s):`;
+        $("searchResults").innerHTML = data.slice(0, 6).map(item => {
+          const s = item.show;
+          const exists = state.shows.some(x => x.id === s.id);
+          const rawSummary = stripHtml(s.summary);
+          const displaySummary = translationCache[rawSummary] || rawSummary;
+          return `
+            <div class="result-card">
+              <img src="${s.image?.medium || ""}" alt="${s.name}" onerror="this.style.visibility='hidden'" />
+              <div class="result-info">
+                <h3>${s.name}</h3>
+                <div class="result-meta">${s.premiered ? s.premiered.slice(0, 4) : "Ano N/D"} · ${s.status || "N/D"}</div>
+                <div class="result-summary">${displaySummary}</div>
+                <button class="btn-sm ${exists ? "btn-secondary" : "btn-primary"}" ${exists ? "disabled" : ""} onclick="addShow(${s.id})">
+                  ${exists ? "Já adicionada" : "Adicionar"}
+                </button>
+              </div>
+            </div>
+          `;
+        }).join("");
+      } catch (e) {
+        $("searchStatus").textContent = "Erro ao conectar com a internet (TVMaze API).";
+      }
+    }
+
+    async function addShow(showId) {
+      if (state.shows.some(s => s.id === showId)) return;
+      try {
+        showToast("Carregando série e iniciando tradução automática...");
+        const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
+        const data = await res.json();
+        const rawSummary = stripHtml(data.summary);
+        const newShow = {
+          id: data.id,
+          name: data.name,
+          summary: translationCache[rawSummary] || rawSummary,
+          image: data.image?.medium || data.image?.original || "",
+          status: data.status,
+          rating: data.rating?.average || null,
+          premiered: data.premiered || "",
+          watchedIds: [],
+          episodes: (data._embedded?.episodes || []).map(ep => {
+            const rawEpSummary = stripHtml(ep.summary);
+            return {
+              id: ep.id,
