@@ -612,6 +612,15 @@
 
     const $ = (id) => document.getElementById(id);
 
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&")
+        .replace(/</g, "<")
+        .replace(/>/g, ">")
+        .replace(/"/g, """)
+        .replace(/'/g, "'");
+    }
+
     function stripHtml(html) {
       if (!html) return "Sem sinopse disponível.";
       const div = document.createElement("div");
@@ -630,7 +639,8 @@
       const t = $("toast");
       t.textContent = msg;
       t.classList.add("show");
-      setTimeout(() => t.classList.remove("show"), 2600);
+      clearTimeout(showToast._timer);
+      showToast._timer = setTimeout(() => t.classList.remove("show"), 2600);
     }
 
     function saveState() {
@@ -731,6 +741,12 @@
         return true;
       });
 
+      if (state.filter === "watching" || state.filter === "all") {
+        filtered.sort((a, b) =>
+          (a.name || "").localeCompare(b.name || "", "pt-BR", { sensitivity: "base" })
+        );
+      }
+
       if (!filtered.length) {
         grid.innerHTML = `
           <div class="empty-state" style="grid-column:1/-1;">
@@ -747,13 +763,13 @@
         const { total, watched, percent, nextEp } = getProgress(show);
         const statusLabel = show.status === "Running" ? "Em exibição" : (show.status === "Ended" ? "Finalizada" : (show.status || "Status N/D"));
         const statusClass = show.status === "Running" ? "status-running" : "";
-        const poster = show.image || "";
+        const poster = escapeHtml(show.image || "");
 
         const nextHtml = nextEp
           ? `
             <div class="next-ep-box">
               <div class="next-ep-label">Próximo episódio</div>
-              <div class="next-ep-name">T${String(nextEp.season).padStart(2, "0")}E${String(nextEp.number).padStart(2, "0")} · ${nextEp.name}</div>
+              <div class="next-ep-name">T${String(nextEp.season).padStart(2, "0")}E${String(nextEp.number).padStart(2, "0")} · ${escapeHtml(nextEp.name)}</div>
               <div class="next-ep-date">Exibição: ${formatDateBR(nextEp.airdate)}</div>
             </div>
           `
@@ -767,13 +783,13 @@
         return `
           <article class="show-card">
             <div class="show-top">
-              <img class="show-poster" src="${poster}" alt="${show.name}" onerror="this.style.visibility='hidden'" />
+              <img class="show-poster" src="${poster}" alt="${escapeHtml(show.name)}" onerror="this.style.visibility='hidden'" />
               <div class="show-details">
-                <div class="show-title">${show.name}</div>
+                <div class="show-title">${escapeHtml(show.name)}</div>
                 <div class="badges">
-                  <span class="badge ${statusClass}">${statusLabel}</span>
-                  ${show.rating ? `<span class="badge rating">★ ${show.rating}</span>` : ""}
-                  ${show.premiered ? `<span class="badge">${show.premiered.slice(0, 4)}</span>` : ""}
+                  <span class="badge ${statusClass}">${escapeHtml(statusLabel)}</span>
+                  ${show.rating ? `<span class="badge rating">★ ${escapeHtml(show.rating)}</span>` : ""}
+                  ${show.premiered ? `<span class="badge">${escapeHtml(show.premiered.slice(0, 4))}</span>` : ""}
                 </div>
                 ${nextHtml}
               </div>
@@ -868,8 +884,9 @@
         const data = await res.json();
         const prevMap = new Map((show.episodes || []).map(ep => [ep.id, ep]));
 
+        const rawShowSummary = stripHtml(data.summary);
         show.name = data.name;
-        show.summary = await translateToPtBR(stripHtml(data.summary));
+        show.summary = translationCache[rawShowSummary] || rawShowSummary;
         show.image = data.image?.medium || data.image?.original || show.image;
         show.status = data.status;
         show.rating = data.rating?.average || null;
@@ -997,10 +1014,10 @@
               />
               <div class="ep-content">
                 <div class="ep-title-row">
-                  <span class="ep-title">E${String(ep.number).padStart(2, "0")} · ${ep.name}</span>
+                  <span class="ep-title">E${String(ep.number).padStart(2, "0")} · ${escapeHtml(ep.name)}</span>
                   <span class="ep-date">${formatDateBR(ep.airdate)}</span>
                 </div>
-                <div class="ep-summary">${ep.summary}</div>
+                <div class="ep-summary">${escapeHtml(ep.summary)}</div>
               </div>
             </div>
           `;
@@ -1023,8 +1040,8 @@
 
       $("modalBody").innerHTML = `
         <div class="modal-show-hero">
-          <img src="${show.image || ""}" alt="${show.name}" onerror="this.style.visibility='hidden'" />
-          <div class="modal-show-summary">${show.summary || "Sem sinopse disponível."}</div>
+          <img src="${escapeHtml(show.image || "")}" alt="${escapeHtml(show.name)}" onerror="this.style.visibility='hidden'" />
+          <div class="modal-show-summary">${escapeHtml(show.summary || "Sem sinopse disponível.")}</div>
         </div>
         ${seasonsHtml || "<p style='color:var(--text-muted);'>Nenhum episódio cadastrado.</p>"}
       `;
@@ -1033,6 +1050,53 @@
     function closeModal() {
       $("modalBackdrop").classList.remove("open");
       state.activeShowId = null;
+    }
+
+    async function addShow(showId) {
+      if (state.shows.some(s => s.id === showId)) {
+        showToast("Essa série já está no seu banco.");
+        return;
+      }
+      try {
+        showToast("Adicionando série e carregando episódios...");
+        const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
+        if (!res.ok) throw new Error("Falha ao carregar");
+        const data = await res.json();
+
+        const rawSummary = stripHtml(data.summary);
+        const newShow = {
+          id: data.id,
+          name: data.name,
+          summary: translationCache[rawSummary] || rawSummary,
+          image: data.image?.medium || data.image?.original || "",
+          status: data.status || "",
+          rating: data.rating?.average || null,
+          premiered: data.premiered || "",
+          watchedIds: [],
+          episodes: (data._embedded?.episodes || []).map(ep => {
+            const epRaw = stripHtml(ep.summary);
+            return {
+              id: ep.id,
+              season: ep.season,
+              number: ep.number,
+              name: ep.name,
+              airdate: ep.airdate,
+              summary: translationCache[epRaw] || epRaw
+            };
+          })
+        };
+
+        state.shows.unshift(newShow);
+        saveState();
+        renderShows();
+
+        const q = $("searchInput").value.trim();
+        if (q) searchSeries(q);
+
+        showToast(`"${newShow.name}" adicionada!`);
+      } catch {
+        showToast("Erro ao adicionar a série.");
+      }
     }
 
     async function searchSeries(query) {
@@ -1053,11 +1117,11 @@
           const displaySummary = translationCache[rawSummary] || rawSummary;
           return `
             <div class="result-card">
-              <img src="${s.image?.medium || ""}" alt="${s.name}" onerror="this.style.visibility='hidden'" />
+              <img src="${escapeHtml(s.image?.medium || "")}" alt="${escapeHtml(s.name)}" onerror="this.style.visibility='hidden'" />
               <div class="result-info">
-                <h3>${s.name}</h3>
-                <div class="result-meta">${s.premiered ? s.premiered.slice(0, 4) : "Ano N/D"} · ${s.status || "N/D"}</div>
-                <div class="result-summary">${displaySummary}</div>
+                <h3>${escapeHtml(s.name)}</h3>
+                <div class="result-meta">${s.premiered ? escapeHtml(s.premiered.slice(0, 4)) : "Ano N/D"} · ${escapeHtml(s.status || "N/D")}</div>
+                <div class="result-summary">${escapeHtml(displaySummary)}</div>
                 <button class="btn-sm ${exists ? "btn-secondary" : "btn-primary"}" ${exists ? "disabled" : ""} onclick="addShow(${s.id})">
                   ${exists ? "Já adicionada" : "Adicionar"}
                 </button>
@@ -1066,70 +1130,72 @@
           `;
         }).join("");
       } catch {
-        $("searchStatus").textContent = "Erro ao conectar com a internet (TVMaze API).";
+        $("searchStatus").textContent = "Erro ao consultar a API do TVMaze.";
       }
     }
 
-    async function addShow(showId) {
-      if (state.shows.some(s => s.id === showId)) return;
-      try {
-        showToast("Carregando série...");
-        const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
-        const data = await res.json();
-        const rawSummary = stripHtml(data.summary);
-        const newShow = {
-          id: data.id,
-          name: data.name,
-          summary: translationCache[rawSummary] || rawSummary,
-          image: data.image?.medium || data.image?.original || "",
-          status: data.status,
-          rating: data.rating?.average || null,
-          premiered: data.premiered || "",
-          watchedIds: [],
-          episodes: (data._embedded?.episodes || []).map(ep => {
-            const rawEpSummary = stripHtml(ep.summary);
-            return {
-              id: ep.id,
-              season: ep.season,
-              number: ep.number,
-              name: ep.name,
-              airdate: ep.airdate,
-              summary: translationCache[rawEpSummary] || rawEpSummary
-            };
-          })
-        };
-        state.shows.unshift(newShow);
-        saveState();
-        renderShows();
-        $("searchResults").innerHTML = "";
-        $("searchStatus").textContent = `"${newShow.name}" adicionada!`;
-        $("searchInput").value = "";
-        showToast(`"${newShow.name}" adicionada!`);
-      } catch {
-        showToast("Erro ao adicionar série.");
-      }
+    function exportBackup() {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        freeMode: state.freeMode,
+        shows: state.shows,
+        translationCache
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `banco-series-ramez-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("Backup exportado!");
     }
 
+    function importBackup(file) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          if (!Array.isArray(parsed.shows)) throw new Error("Formato inválido");
+          state.shows = parsed.shows;
+          if (typeof parsed.freeMode === "boolean") {
+            state.freeMode = parsed.freeMode;
+            $("freeModeToggle").checked = state.freeMode;
+          }
+          if (parsed.translationCache && typeof parsed.translationCache === "object") {
+            translationCache = { ...translationCache, ...parsed.translationCache };
+            saveTranslationCache();
+          }
+          saveState();
+          renderShows();
+          showToast("Backup importado com sucesso!");
+        } catch {
+          showToast("Arquivo de backup inválido.");
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    // Eventos
     $("searchForm").addEventListener("submit", (e) => {
       e.preventDefault();
       const q = $("searchInput").value.trim();
       if (q) searchSeries(q);
     });
 
-    $("translateModalBtn").addEventListener("click", async () => {
-      if (!state.activeShowId) return;
-      await autoTranslateEpisodes(state.activeShowId);
-      showToast("Sinopses atualizadas em PT-BR!");
-    });
-
-    $("closeModalBtn").addEventListener("click", closeModal);
-    $("modalBackdrop").addEventListener("click", (e) => {
-      if (e.target === $("modalBackdrop")) closeModal();
+    document.querySelectorAll(".chip").forEach(chip => {
+      chip.addEventListener("click", () => {
+        document.querySelectorAll(".chip").forEach(c => c.classList.remove("active"));
+        chip.classList.add("active");
+        state.filter = chip.dataset.filter;
+        renderShows();
+      });
     });
 
     $("freeModeToggle").addEventListener("change", (e) => {
       state.freeMode = e.target.checked;
       saveState();
+      renderShows();
       if (state.activeShowId) {
         const show = state.shows.find(s => s.id === state.activeShowId);
         if (show) renderModalContent(show);
@@ -1137,52 +1203,24 @@
       showToast(state.freeMode ? "Modo livre ativado." : "Modo sequencial ativado.");
     });
 
-    document.querySelectorAll(".chip").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".chip").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.filter = btn.dataset.filter;
-        renderShows();
-      });
+    $("closeModalBtn").addEventListener("click", closeModal);
+    $("modalBackdrop").addEventListener("click", (e) => {
+      if (e.target === $("modalBackdrop")) closeModal();
     });
 
-    $("exportBtn").addEventListener("click", () => {
-      const blob = new Blob([JSON.stringify({ shows: state.shows, freeMode: state.freeMode }, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "banco-de-series-prof-ramez-backup.json";
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast("Backup exportado!");
+    $("translateModalBtn").addEventListener("click", () => {
+      if (state.activeShowId) autoTranslateEpisodes(state.activeShowId);
     });
 
+    $("exportBtn").addEventListener("click", exportBackup);
     $("importBtn").addEventListener("click", () => $("importFile").click());
     $("importFile").addEventListener("change", (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const parsed = JSON.parse(reader.result);
-          if (Array.isArray(parsed.shows)) {
-            state.shows = parsed.shows;
-            state.freeMode = !!parsed.freeMode;
-            $("freeModeToggle").checked = state.freeMode;
-            saveState();
-            renderShows();
-            showToast("Backup importado!");
-          } else {
-            showToast("Arquivo de backup inválido.");
-          }
-        } catch {
-          showToast("Erro ao ler o arquivo JSON.");
-        }
-      };
-      reader.readAsText(file);
+      const file = e.target.files?.[0];
+      if (file) importBackup(file);
       e.target.value = "";
     });
 
+    // Inicialização
     loadState();
     renderShows();
   </script>
