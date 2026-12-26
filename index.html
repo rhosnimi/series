@@ -595,6 +595,22 @@
     const STORAGE_KEY = "banco_series_prof_ramez_v1";
     const TRANSLATION_CACHE_KEY = "banco_series_ramez_ptbr_v1";
 
+    const memoryStorage = {};
+    function storageGet(key) {
+      try {
+        return localStorage.getItem(key);
+      } catch {
+        return memoryStorage[key] || null;
+      }
+    }
+    function storageSet(key, value) {
+      try {
+        localStorage.setItem(key, value);
+      } catch {
+        memoryStorage[key] = value;
+      }
+    }
+
     let state = {
       shows: [],
       filter: "watching",
@@ -605,12 +621,19 @@
 
     let translationCache = {};
     try {
-      translationCache = JSON.parse(localStorage.getItem(TRANSLATION_CACHE_KEY) || "{}");
+      translationCache = JSON.parse(storageGet(TRANSLATION_CACHE_KEY) || "{}");
     } catch {
       translationCache = {};
     }
 
     const $ = (id) => document.getElementById(id);
+
+    window.addEventListener("error", (ev) => {
+      const status = $("searchStatus");
+      if (status) {
+        status.textContent = "Erro de script: " + (ev.message || "verifique o console F12.");
+      }
+    });
 
     function escapeHtml(str) {
       return String(str ?? "")
@@ -644,20 +667,14 @@
     }
 
     function saveState() {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({
-          shows: state.shows,
-          freeMode: state.freeMode
-        }));
-      } catch (e) {
-        console.warn("Não foi possível salvar no localStorage:", e);
-      }
+      storageSet(STORAGE_KEY, JSON.stringify({
+        shows: state.shows,
+        freeMode: state.freeMode
+      }));
     }
 
     function saveTranslationCache() {
-      try {
-        localStorage.setItem(TRANSLATION_CACHE_KEY, JSON.stringify(translationCache));
-      } catch {}
+      storageSet(TRANSLATION_CACHE_KEY, JSON.stringify(translationCache));
     }
 
     function sleep(ms) {
@@ -678,6 +695,10 @@
         try {
           const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(part)}&langpair=en|pt-BR`;
           const res = await fetch(url);
+          if (!res.ok) {
+            translatedChunks.push(part);
+            continue;
+          }
           const data = await res.json();
           const out = data?.responseData?.translatedText;
           translatedChunks.push(out && !out.includes("MYMEMORY WARNING") ? out : part);
@@ -694,7 +715,7 @@
 
     function loadState() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = storageGet(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
           state.shows = Array.isArray(parsed.shows) ? parsed.shows : [];
@@ -748,12 +769,15 @@
       }
 
       if (!filtered.length) {
+        const hint = state.shows.length > 0
+          ? "Nenhuma série neste filtro. Clique em <strong>Todas</strong> para ver suas séries."
+          : "Use a barra de busca acima para adicionar suas séries favoritas.";
         grid.innerHTML = `
           <div class="empty-state" style="grid-column:1/-1;">
             <p style="font-size:1.05rem;font-weight:600;color:var(--text);margin-bottom:6px;">
               Nenhuma série encontrada aqui ainda
             </p>
-            <p>Use a barra de busca acima para adicionar suas séries favoritas.</p>
+            <p>${hint}</p>
           </div>
         `;
         return;
@@ -880,7 +904,7 @@
       try {
         showToast(`Atualizando "${show.name}"...`);
         const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
-        if (!res.ok) throw new Error("Falha ao buscar");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const prevMap = new Map((show.episodes || []).map(ep => [ep.id, ep]));
 
@@ -908,8 +932,8 @@
         renderShows();
         if (state.activeShowId === showId) renderModalContent(show);
         showToast(`"${show.name}" atualizada!`);
-      } catch {
-        showToast("Erro ao atualizar dados da série.");
+      } catch (err) {
+        showToast("Erro ao atualizar: " + (err?.message || "rede"));
       }
     }
 
@@ -1060,7 +1084,7 @@
       try {
         showToast("Adicionando série e carregando episódios...");
         const res = await fetch(`https://api.tvmaze.com/shows/${showId}?embed=episodes`);
-        if (!res.ok) throw new Error("Falha ao carregar");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
 
         const rawSummary = stripHtml(data.summary);
@@ -1088,14 +1112,22 @@
 
         state.shows.unshift(newShow);
         saveState();
+
+        // Garante que a série recém-adicionada apareça mesmo se o filtro atual for "Em andamento"
+        if (state.filter === "watching") {
+          state.filter = "all";
+          document.querySelectorAll(".chip").forEach(c => {
+            c.classList.toggle("active", c.dataset.filter === "all");
+          });
+        }
         renderShows();
 
         const q = $("searchInput").value.trim();
         if (q) searchSeries(q);
 
         showToast(`"${newShow.name}" adicionada!`);
-      } catch {
-        showToast("Erro ao adicionar a série.");
+      } catch (err) {
+        showToast("Erro ao adicionar: " + (err?.message || "rede"));
       }
     }
 
@@ -1104,6 +1136,7 @@
       $("searchResults").innerHTML = "";
       try {
         const res = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (!data.length) {
           $("searchStatus").textContent = "Nenhuma série encontrada para essa busca.";
@@ -1129,8 +1162,8 @@
             </div>
           `;
         }).join("");
-      } catch {
-        $("searchStatus").textContent = "Erro ao consultar a API do TVMaze.";
+      } catch (err) {
+        $("searchStatus").textContent = "Erro ao consultar a API do TVMaze (" + (err?.message || "sem conexão/bloqueio de rede") + ").";
       }
     }
 
@@ -1176,7 +1209,6 @@
       reader.readAsText(file);
     }
 
-    // Eventos
     $("searchForm").addEventListener("submit", (e) => {
       e.preventDefault();
       const q = $("searchInput").value.trim();
@@ -1220,7 +1252,6 @@
       e.target.value = "";
     });
 
-    // Inicialização
     loadState();
     renderShows();
   </script>
